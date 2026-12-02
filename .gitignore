@@ -1,0 +1,9 @@
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+.DS_Store
+data/raw/
+data/*.rds
+code/*_files/
+code/*.knit.md

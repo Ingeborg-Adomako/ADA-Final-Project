@@ -1,0 +1,3 @@
+"Model","Equation","Term","OR","LCL","UCL","p"
+"Model 1: unadjusted","Higher glycemic category (cumulative OR)","food_insecFood insecure",1.57119357505609,1.11812951054034,2.20783838278678,0.0126415109479088
+"Model 2: + confounders","Higher glycemic category (cumulative OR)","food_insecFood insecure",1.19842512531226,0.869408564581069,1.65195379881237,0.247964462154408

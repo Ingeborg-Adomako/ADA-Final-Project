@@ -1,0 +1,857 @@
+---
+title: "Household Food Insecurity and Glycemic Status Among U.S. Adults Aged 20-64"
+subtitle: "NHANES August 2021-August 2023 | ADA Final Project Analysis"
+author: "Ingeborg Adomako"
+params:
+  data_dir: "/Users/nhyira/Desktop/ADA/project"
+  data_file: "nhanes_merged.csv"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+    theme: flatly
+  word_document:
+    toc: true
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", fig.width = 8, fig.height = 4.5)
+```
+
+# Overview
+
+**Research question.** Is household (adult) food insecurity associated with
+glycemic status among non-pregnant U.S. adults aged 20-64, and do sex and SNAP
+participation modify that association?
+
+**Order of the analysis**
+
+1. Load packages and import data
+2. Data management
+3. Exclusions and Figure 1 (flowchart)
+4. Outcome definition
+5. Table 1 (survey-weighted)
+6. Ordinal logistic regression and the Brant test 
+7. Multinomial logistic regression (as primary analysis with four-level outcome)
+8. Assumption checks: Box-Tidwell, VIF, Hausman-McFadden test of IIA
+9. Effect modification by sex and SNAP
+
+The analysis is complete-case. All estimates use the NHANES complex survey
+design (strata `SDMVSTRA`, PSUs `SDMVPSU`, phlebotomy weight `WTPH2YR`).
+The Brant, VIF and Hausman-McFadden tests have no survey-weighted version in
+R and are run unweighted, as diagnostics.
+
+# Load packages
+
+```{r packages}
+# install.packages("pacman")   # once
+core_pkgs  <- c("MASS",        # polr(): ordinal logistic regression (load before dplyr)
+                "nnet",        # multinom(): multinomial logistic regression
+                "readr", "dplyr", "tidyr", "ggplot2",
+                "survey",      # survey design, svyolr(), svyglm()
+                "car",         # vif()
+                "knitr",
+                "flextable", "officer")   # export Table 1 to Word
+extra_pkgs <- c("brant",       # Brant test of proportional odds
+                "DiagrammeR", "DiagrammeRsvg", "rsvg")  # Figure 1 flowchart
+
+if (requireNamespace("pacman", quietly = TRUE)) {
+  pacman::p_load(char = c(core_pkgs, extra_pkgs))
+} else {
+  invisible(lapply(core_pkgs, library, character.only = TRUE))
+  for (p in extra_pkgs) suppressWarnings(require(p, character.only = TRUE, quietly = TRUE))
+}
+has <- function(p) requireNamespace(p, quietly = TRUE)
+
+options(survey.lonely.psu = "adjust")
+out_dir <- file.path(params$data_dir, "output")
+dir.create(out_dir, showWarnings = FALSE)
+```
+
+# Import data
+
+The merged file comes from `nhanes_merge.R` (eight NHANES files merged on
+`SEQN`; analysis variables already built; `in_sample` flags the analytic
+sample). Change `data_dir` and `data_file` in the YAML header if the file
+moves.
+
+```{r import}
+nh <- read_csv(file.path(params$data_dir, params$data_file),
+               na = c("", "NA"), show_col_types = FALSE)
+dim(nh)
+```
+
+# Data management
+
+## Re-apply factor levels and reference groups
+
+A `.csv` file stores factors as text, so the levels (and therefore the
+reference groups) are set again here.
+
+```{r factors}
+nh <- nh %>%
+  mutate(
+    in_sample = as.logical(in_sample),
+    # Exposure
+    food_insec = factor(food_insecure, levels = 0:1,
+                        labels = c("Food secure", "Food insecure")),
+    food_sec4  = factor(FSDAD, levels = 1:4,
+                        labels = c("Full", "Marginal", "Low", "Very low")),
+    food_sec_score = FSDAD - 1,                 # 0-3, for the trend test
+    # Effect modifiers
+    sex  = factor(RIAGENDR, levels = 1:2, labels = c("Male", "Female")),
+    snap = factor(snap_12m, levels = 0:1, labels = c("No SNAP", "SNAP")),
+    # Covariates (reference level first)
+    race = factor(race, levels = c("Non-Hispanic White", "Non-Hispanic Black",
+                                   "Hispanic", "Non-Hispanic Asian",
+                                   "Other/multiracial")),
+    educ_r = factor(educ, levels = c("College graduate+", "Some college/AA",
+                                     "High school/GED", "Less than high school")),
+    pir_r  = factor(pir_cat, levels = c(">=3.50", "1.30-3.49", "<1.30")),
+    insured = factor(insured, levels = c("Insured", "Uninsured")),
+    bmi_cat = factor(bmi_cat, levels = c("<25", "25-29.9", ">=30")),
+    age_cat10 = cut(age, breaks = c(19, 29, 39, 49, 59, 64),
+                    labels = c("20-29", "30-39", "40-49", "50-59", "60-64")),
+    # Box-Tidwell terms (Section 10.1)
+    age_xlog = age * log(age),
+    bmi_xlog = bmi * log(bmi)
+  )
+
+# Check the recodes
+table(nh$FSDAD, nh$food_insec, useNA = "ifany")
+table(nh$RIAGENDR, nh$sex, useNA = "ifany")
+table(nh$snap_12m, nh$snap, useNA = "ifany")
+```
+
+# Exclusions and Figure 1
+
+Exclusions are applied one at a time to count how many people each step removes. 
+
+```{r exclusions}
+step0 <- nh
+step1 <- step0 %>% filter(age >= 20, age <= 64)
+step2 <- step1 %>% filter(pregnant == 0)
+step3 <- step2 %>% filter(!is.na(LBXGH))
+step4 <- step3 %>% filter(!is.na(glycemic))
+step5 <- step4 %>% filter(!is.na(food_insec))
+step6 <- step5 %>% drop_na(educ_r, pir_r, insured, bmi_cat)
+
+n  <- sapply(list(step0, step1, step2, step3, step4, step5, step6), nrow)
+ex <- -diff(n)
+flow <- data.frame(
+  Step = c("NHANES Aug 2021-Aug 2023 participants", "Aged 20-64",
+           "Not pregnant at exam", "Has HbA1c result",
+           "Valid diabetes diagnosis answer", "Valid food security category",
+           "Complete covariates (regression sample)"),
+  n = n, Excluded = c(NA, ex))
+kable(flow, format.args = list(big.mark = ","), caption = "Sample flow")
+write.csv(flow, file.path(out_dir, paste0(params$out_prefix, "sample_flow.csv")), row.names = FALSE)
+
+# Flags used below
+nh <- nh %>%
+  mutate(cc = in_sample & !is.na(educ_r) & !is.na(pir_r) & !is.na(insured) &
+              !is.na(bmi_cat))
+stopifnot(sum(nh$in_sample) == n[6], sum(nh$cc) == n[7])
+```
+
+```{r figure1, eval = has("DiagrammeR")}
+fmtn <- function(x) format(x, big.mark = ",")
+figure1 <- DiagrammeR::grViz(paste0("digraph flowchart {
+  node [fontname = Helvetica, shape = rectangle, fontsize = 14]
+  node1 [label = '@@1']; node2 [label = '@@2']; node3 [label = '@@3']
+  node4 [label = '@@4']; node5 [label = '@@5']; node6 [label = '@@6']
+  node1 -> node2 -> node3 -> node4 -> node5 -> node6
+}
+  [1]: 'NHANES August 2021-August 2023 participants\\nn = ", fmtn(n[1]), "'
+  [2]: 'Excluding ", fmtn(ex[1]), " aged <20 or >64 years\\nn = ", fmtn(n[2]), "'
+  [3]: 'Excluding ", fmtn(ex[2]), " pregnant at exam\\nn = ", fmtn(n[3]), "'
+  [4]: 'Excluding ", fmtn(ex[3] + ex[4]), " without HbA1c or diabetes answer\\nn = ", fmtn(n[5]), "'
+  [5]: 'Excluding ", fmtn(ex[5]), " missing food security data\\nAnalytic sample n = ", fmtn(n[6]), "'
+  [6]: 'Excluding ", fmtn(ex[6]), " missing covariates\\nRegression sample n = ", fmtn(n[7]), "'
+"))
+figure1
+```
+
+```{r figure1-export, eval = has("DiagrammeR") && has("DiagrammeRsvg") && has("rsvg")}
+figure1 %>%
+  DiagrammeRsvg::export_svg() %>%
+  charToRaw() %>%
+  rsvg::rsvg_pdf(file.path(out_dir, paste0(params$out_prefix, "figure1_flowchart.pdf")))
+```
+
+# Outcome definition
+
+Glycemic status combines HbA1c (ADA cut-points: prediabetes 5.7-6.4%,
+diabetes >= 6.5%) with self-reported physician diagnosis (DIQ010). HbA1c is
+used only as these categories.
+
+| Variable | Levels | Use |
+|---|---|---|
+| `glycemic4` | Normoglycemia, Prediabetes, Undiagnosed diabetes, Diagnosed diabetes | **Primary outcome** (multinomial) |
+| `glycemic3` | Normoglycemia < Prediabetes < Diabetes (self-reported diagnosis **or** HbA1c >= 6.5%) | Ordinal model and Brant test; effect modification (sparse cells) |
+
+```{r outcomes}
+nh <- nh %>%
+  mutate(
+    glycemic4 = factor(glycemic, levels = c("Normoglycemia", "Prediabetes",
+                                            "Undiagnosed diabetes",
+                                            "Diagnosed diabetes")),
+    glycemic3 = factor(case_when(
+      glycemic4 == "Normoglycemia" ~ "Normoglycemia",
+      glycemic4 == "Prediabetes"   ~ "Prediabetes",
+      glycemic4 %in% c("Undiagnosed diabetes", "Diagnosed diabetes") ~ "Diabetes"),
+      levels = c("Normoglycemia", "Prediabetes", "Diabetes"))
+  )
+
+# Check the recodes (class habit: always cross-tabulate old vs new)
+table(nh$glycemic4, nh$glycemic3, useNA = "ifany")
+table(nh$glycemic4[nh$in_sample], useNA = "ifany")
+```
+
+# Table 1
+
+## Survey design
+
+The design is defined on everyone with a phlebotomy weight and then
+subset, so that variance estimation uses all PSUs for domain analysis.
+Subsetting the data *before* `svydesign()` would underestimate standard
+errors.
+
+```{r design}
+des_all <- svydesign(ids = ~SDMVPSU, strata = ~SDMVSTRA, weights = ~WTPH2YR,
+                     nest = TRUE,
+                     data = subset(nh, !is.na(WTPH2YR) & WTPH2YR > 0))
+des_sub <- subset(des_all, in_sample)   # Table 1 and figures
+des_cc  <- subset(des_all, cc)          # regression models
+ddf <- degf(des_all)                    # design df = PSUs - strata
+
+# Jackknife replicate version of the same design (for multinomial models)
+rep_all <- as.svrepdesign(des_all, type = "JKn")
+rep_cc  <- subset(rep_all, cc)
+ddf
+```
+
+
+Covariates in the adjusted models. Age and BMI are categorized because the
+Box-Tidwell test done below showed a non-linear logit for both.
+
+```{r covariates}
+covs2 <- "age_cat10 + sex + race + educ_r + pir_r + insured"   # Model 2 (DAG minimal adjustment set)
+covs3 <- paste(covs2, "+ bmi_cat")   # Model 3: Model 2 + BMI (mediator of the outcome in the DAG)
+```
+Helper functions: both model types are stored the same way (coefficients and variance matrix) so the tables and tests below work for either.
+
+```{r helpers}
+fmt_p <- function(p) ifelse(p < 0.001, "<0.001", sprintf("%.3f", p))
+
+# Survey-weighted ordinal (proportional odds) logistic regression
+fit_ordinal <- function(f, des) {
+  m <- svyolr(f, design = des)
+  b <- coef(m)
+  list(coef = b, vcov = vcov(m)[names(b), names(b)], type = "ordinal",
+       eqs = "Higher glycemic category (cumulative OR)", prefix = "",
+       n = nrow(des$variables), model = m)
+}
+
+# Survey-weighted multinomial logistic regression
+fit_multinom <- function(f, rdes) {
+  y_lv <- levels(rdes$variables[[all.vars(f)[1]]])
+  theta <- function(w, data) {
+    data$.w <- w / mean(w)
+    data <- data[data$.w > 0, ]
+    m <- nnet::multinom(f, data = data, weights = .w, trace = FALSE, maxit = 1000)
+    cf <- coef(m)
+    setNames(as.vector(t(cf)), paste0(rep(rownames(cf), each = ncol(cf)), " | ",
+                                      rep(colnames(cf), nrow(cf))))
+  }
+  est <- withReplicates(rdes, theta)
+  b <- coef(est)
+  list(coef = b, vcov = vcov(est), type = "multinomial",
+       eqs = y_lv[-1], prefix = paste0(y_lv[-1], " | "),
+       n = nrow(rdes$variables))
+}
+
+# Odds ratios for one term, one row per equation
+term_or <- function(fit, term) {
+  tc <- qt(0.975, ddf)
+  do.call(rbind, lapply(seq_along(fit$prefix), function(i) {
+    nm <- paste0(fit$prefix[i], term)
+    b <- fit$coef[nm]; se <- sqrt(fit$vcov[nm, nm])
+    data.frame(Equation = fit$eqs[i], Term = term, OR = exp(b),
+               LCL = exp(b - tc * se), UCL = exp(b + tc * se),
+               p = 2 * pt(-abs(b / se), ddf), row.names = NULL)
+  }))
+}
+# Odds ratio for a sum of terms 
+lincom_or <- function(fit, terms, label) {
+  tc <- qt(0.975, ddf)
+  do.call(rbind, lapply(seq_along(fit$prefix), function(i) {
+    nm <- paste0(fit$prefix[i], terms)
+    b <- sum(fit$coef[nm]); se <- sqrt(sum(fit$vcov[nm, nm]))
+    data.frame(Equation = fit$eqs[i], Term = label, OR = exp(b),
+               LCL = exp(b - tc * se), UCL = exp(b + tc * se),
+               p = 2 * pt(-abs(b / se), ddf), row.names = NULL)
+  }))
+}
+# Design-based Wald F test for a set of coefficients
+wald_F <- function(fit, pattern) {
+  idx <- grep(pattern, names(fit$coef))
+  b <- fit$coef[idx]; V <- fit$vcov[idx, idx, drop = FALSE]; q <- length(idx)
+  Fst <- as.numeric(t(b) %*% solve(V) %*% b) / q
+  data.frame(`Terms tested` = q, `F` = round(Fst, 2), df1 = q, df2 = ddf,
+             p = signif(pf(Fst, q, ddf, lower.tail = FALSE), 3), check.names = FALSE)
+}
+fmt_or <- function(d) {
+  d$`OR (95% CI)` <- sprintf("%.2f (%.2f-%.2f)", d$OR, d$LCL, d$UCL)
+  d$p <- fmt_p(d$p)
+  d[, setdiff(names(d), c("OR", "LCL", "UCL"))]
+}
+f <- function(rhs, y = "glycemic3") as.formula(paste(y, "~", rhs))
+```
+
+## Weighted Table 1
+
+```{r table1-weighted}
+tab1_cat <- function(var, label, des = des_sub) {
+  d <- des$variables
+  lv <- levels(d[[var]])
+  f <- as.formula(paste0("~", var))
+  ov <- svymean(f, des, na.rm = TRUE)
+  by <- svyby(f, ~food_insec, des, svymean, na.rm = TRUE)
+  p  <- tryCatch(svychisq(as.formula(paste0("~", var, " + food_insec")), des)$p.value,
+                 error = function(e) NA)
+  rbind(
+    data.frame(Characteristic = label, n = "", Overall = "", Secure = "",
+               Insecure = "", p = ifelse(is.na(p), "", ifelse(p < 0.001, "<0.001", sprintf("%.3f", p)))),
+    data.frame(Characteristic = paste0("   ", lv),
+               n = format(as.integer(table(d[[var]])), big.mark = ","),
+               Overall  = sprintf("%.1f", 100 * coef(ov)),
+               Secure   = sprintf("%.1f", 100 * unlist(by[1, paste0(var, lv)])),
+               Insecure = sprintf("%.1f", 100 * unlist(by[2, paste0(var, lv)])),
+               p = ""))
+}
+tab1_cont <- function(var, label, des = des_sub) {
+  f <- as.formula(paste0("~", var))
+  ov <- svymean(f, des, na.rm = TRUE)
+  by <- svyby(f, ~food_insec, des, svymean, na.rm = TRUE)
+  p  <- svyttest(as.formula(paste0(var, " ~ food_insec")), des)$p.value
+  data.frame(Characteristic = paste0(label, ", mean (SE)"),
+             n = format(sum(!is.na(des$variables[[var]])), big.mark = ","),
+             Overall  = sprintf("%.1f (%.1f)", coef(ov), SE(ov)),
+             Secure   = sprintf("%.1f (%.1f)", by[1, 2], by[1, 3]),
+             Insecure = sprintf("%.1f (%.1f)", by[2, 2], by[2, 3]),
+             p = ifelse(p < 0.001, "<0.001", sprintf("%.3f", p)))
+}
+
+n_fi <- table(des_sub$variables$food_insec)
+t1 <- rbind(
+  tab1_cont("age", "Age (years)"),
+  tab1_cat("glycemic4", "Glycemic status"),
+  tab1_cat("food_sec4", "Adult food security"),
+  tab1_cat("sex", "Sex"),
+  tab1_cat("race", "Race/ethnicity"),
+  tab1_cat("educ_r", "Education"),
+  tab1_cat("pir_r", "Income-to-poverty ratio"),
+  tab1_cat("insured", "Health insurance"),
+  tab1_cat("bmi_cat", "BMI (kg/m2)"),
+  tab1_cat("snap", "Household SNAP, past 12 months"))
+names(t1) <- c("Characteristic", "Unweighted n", "Overall, %",
+               paste0("Food secure, % (n = ", format(n_fi[1], big.mark = ","), ")"),
+               paste0("Food insecure, % (n = ", format(n_fi[2], big.mark = ","), ")"),
+               "p-value")
+kable(t1, row.names = FALSE, align = "lrrrrr",
+      caption = paste0("Table 1. Characteristics of U.S. adults aged 20-64 by household food security, NHANES Aug 2021-Aug 2023 (n = ",
+                       format(sum(n_fi), big.mark = ","), ")"))
+
+write.csv(t1, file.path(out_dir, paste0(params$out_prefix, "table1.csv")), row.names = FALSE)
+# Export to Word 
+ft1 <- flextable(t1) %>% autofit() %>%
+  add_footer_lines("Percentages are weighted (WTPH2YR); n are unweighted. p-values: Rao-Scott chi-square (categorical) or design-based t test (continuous).")
+read_docx() %>% body_add_flextable(ft1) %>% print(target = file.path(out_dir, paste0(params$out_prefix, "table1.docx")))
+```
+
+```{r table1-text, echo = FALSE}
+pct <- function(var, level, grp) {
+  b <- svyby(as.formula(paste0("~I(", var, " == '", level, "')")), ~food_insec,
+             des_sub, svymean, na.rm = TRUE)
+  100 * b[grp, 3]
+}
+fi_prev <- 100 * coef(svymean(~food_insecure, des_sub))
+dm_sec  <- pct("glycemic4", "Diagnosed diabetes", 1); dm_ins <- pct("glycemic4", "Diagnosed diabetes", 2)
+ud_sec  <- pct("glycemic4", "Undiagnosed diabetes", 1); ud_ins <- pct("glycemic4", "Undiagnosed diabetes", 2)
+pre_sec <- pct("glycemic4", "Prediabetes", 1); pre_ins <- pct("glycemic4", "Prediabetes", 2)
+p_g3 <- svychisq(~glycemic4 + food_insec, des_sub)$p.value
+```
+
+**Interpretation.** Of `r format(sum(n_fi), big.mark = ",")` adults,
+`r sprintf("%.1f", fi_prev)`% (weighted) were food insecure. Diagnosed
+diabetes was more common among food-insecure than food-secure adults
+(`r sprintf("%.1f", dm_ins)`% vs. `r sprintf("%.1f", dm_sec)`%), while
+prediabetes (`r sprintf("%.1f", pre_ins)`% vs. `r sprintf("%.1f", pre_sec)`%)
+and undiagnosed diabetes (`r sprintf("%.1f", ud_ins)`% vs.
+`r sprintf("%.1f", ud_sec)`%) were similar; glycemic status differed by food security. Food-insecure adults were more
+often women, Hispanic or non-Hispanic Black, without a high school diploma,
+below 130% of the poverty line and uninsured (Table 1).
+
+## Figure 2
+
+```{r fig-glycemic-by-fs, fig.cap = "Figure 2. Weighted distribution of glycemic status by adult food security"}
+fig_dat <- svyby(~glycemic4, ~food_sec4, des_sub, svymean, na.rm = TRUE)
+lv4 <- levels(nh$glycemic4)
+fig_long <- data.frame(
+  food_sec4 = rep(fig_dat$food_sec4, length(lv4)),
+  glycemic4 = factor(rep(lv4, each = nrow(fig_dat)), levels = rev(lv4)),
+  pct = 100 * unlist(fig_dat[, paste0("glycemic4", lv4)]))
+fig2 <- ggplot(fig_long, aes(x = food_sec4, y = pct, fill = glycemic4)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = ifelse(pct >= 4, sprintf("%.1f", pct), "")),
+            position = position_stack(vjust = 0.5), size = 3.2, colour = "white") +
+  scale_fill_manual(values = c("Diagnosed diabetes" = "#B2182B",
+                               "Undiagnosed diabetes" = "#67001F",
+                               "Prediabetes" = "#EF8A62",
+                               "Normoglycemia" = "#4393C3"), name = "Glycemic status") +
+  labs(x = "Adult food security (USDA)", y = "Weighted %",
+       caption = "NHANES Aug 2021-Aug 2023, adults 20-64; weighted with WTPH2YR") +
+  theme_classic(base_size = 12)
+fig2
+ggsave(file.path(out_dir, paste0(params$out_prefix, "figure2_glycemic_by_food_security.png")), fig2,
+       width = 8, height = 4.5, dpi = 300, bg = "white")
+```
+
+# Ordinal logistic regression and the Brant test
+
+Glycemic status has a natural order (normoglycemia < prediabetes <
+diabetes), so the proportional odds model was fit first, using the
+three-level outcome (`glycemic3`). Undiagnosed and diagnosed diabetes have no
+order between them, so they are combined for this step. It gives **one** odds ratio
+per exposure: the odds of being in a higher (worse) glycemic category
+versus all lower categories.
+
+```{r ordinal}
+ord1 <- fit_ordinal(f("food_insec"), des_cc)
+ord2 <- fit_ordinal(f(paste("food_insec +", covs2)), des_cc)
+ord_tab <- rbind(cbind(Model = "Model 1: unadjusted", term_or(ord1, "food_insecFood insecure")),
+                 cbind(Model = "Model 2: + confounders", term_or(ord2, "food_insecFood insecure")))
+write.csv(ord_tab, file.path(out_dir, paste0(params$out_prefix, "ordinal_models.csv")), row.names = FALSE)
+kable(fmt_or(ord_tab)[, c("Model", "OR (95% CI)", "p")], row.names = FALSE,
+      caption = paste0("Survey-weighted ordinal logistic regression, food insecure vs. secure (n = ", ord1$n, ")"))
+```
+
+## Brant test of the proportional odds assumption
+
+The Brant test compares the odds ratios from the separate cumulative
+splits (normoglycemia vs. higher; diabetes vs. lower). A p-value below 0.05
+means the odds ratios differ across splits and the proportional odds
+assumption is violated. It is run on the unweighted `polr()` model, because
+no survey-weighted version exists.
+
+```{r brant-polr}
+brant_dat <- nh %>% filter(cc)
+polr2 <- MASS::polr(f(paste("food_insec +", covs2)), data = brant_dat, Hess = TRUE)
+```
+
+Another approach (`brant` package):
+
+```{r brant-pkg, eval = has("brant")}
+brant::brant(polr2)
+```
+
+The same test computed directly (Brant 1990), so the result is available
+even without the package:
+
+```{r brant-manual}
+brant_test <- function(formula, data) {
+  mf <- model.frame(formula, data)
+  y  <- model.response(mf)
+  X  <- model.matrix(formula, mf)
+  asg <- attr(X, "assign")[-1]
+  X  <- X[, -1, drop = FALSE]
+  J <- nlevels(y); p <- ncol(X); Xi <- cbind(1, X)
+  fits <- lapply(1:(J - 1), function(j)
+    glm.fit(Xi, as.numeric(as.integer(y) > j), family = binomial()))
+  beta <- unlist(lapply(fits, function(m) m$coefficients[-1]))
+  pis  <- sapply(fits, function(m) m$fitted.values)
+  inv  <- lapply(1:(J - 1), function(j) solve(crossprod(Xi * (pis[, j] * (1 - pis[, j])), Xi)))
+  V <- matrix(0, (J - 1) * p, (J - 1) * p)
+  for (j in 1:(J - 1)) for (l in j:(J - 1)) {
+    w <- pis[, l] - pis[, j] * pis[, l]
+    Vjl <- (inv[[j]] %*% crossprod(Xi * w, Xi) %*% inv[[l]])[-1, -1]
+    rj <- ((j - 1) * p + 1):(j * p); rl <- ((l - 1) * p + 1):(l * p)
+    V[rj, rl] <- Vjl; V[rl, rj] <- t(Vjl)
+  }
+  D <- do.call(rbind, lapply(2:(J - 1), function(k) {
+    m <- matrix(0, p, (J - 1) * p); m[, 1:p] <- diag(p)
+    m[, ((k - 1) * p + 1):(k * p)] <- -diag(p); m }))
+  chi <- function(rows) {
+    Dr <- D[rows, , drop = FALSE]; d <- Dr %*% beta
+    as.numeric(t(d) %*% solve(Dr %*% V %*% t(Dr)) %*% d)
+  }
+  labs <- attr(terms(formula), "term.labels")
+  out <- data.frame(Test = "Omnibus", X2 = chi(seq_len(nrow(D))), df = nrow(D))
+  for (k in seq_along(labs)) {
+    cols <- which(asg == k)
+    rows <- unlist(lapply(0:(J - 3), function(s) cols + s * p))
+    out <- rbind(out, data.frame(Test = labs[k], X2 = chi(rows), df = length(rows)))
+  }
+  out$p <- signif(pchisq(out$X2, out$df, lower.tail = FALSE), 3)
+  out$X2 <- round(out$X2, 2)
+  out
+}
+brant_res <- brant_test(f(paste("food_insec +", covs2)), brant_dat)
+kable(brant_res, row.names = FALSE, caption = "Brant test (H0: proportional odds holds)")
+write.csv(brant_res, file.path(out_dir, paste0(params$out_prefix, "brant_test.csv")), row.names = FALSE)
+```
+
+```{r brant-decision}
+po_violated <- brant_res$p[brant_res$Test == "Omnibus"] < 0.05
+po_fi_p <- brant_res$p[brant_res$Test == "food_insec"]
+```
+
+**Decision.** The omnibus Brant test gave
+p = `r brant_res$p[1]` (food insecurity term: p = `r po_fi_p`), so the
+proportional odds assumption is
+**`r ifelse(po_violated, "violated (p < 0.05)", "met")`**.
+`r ifelse(po_violated, "Because the proportional odds assumption is violated, the ordinal model is not used. The analysis is switched to multinomial logistic regression, which estimates a separate odds ratio for each glycemic category versus normoglycemia. Here glycemic status is categorized into four-level glycemic status as the primary outcome.
+
+# Multinomial logistic regression (primary analysis)
+
+Outcome: normoglycemia (reference), prediabetes, undiagnosed diabetes,
+diagnosed diabetes. Each odds ratio compares one glycemic category with
+normoglycemia.
+
+```{r main-fit-fun}
+fit_main <- function(f, des, rdes) fit_multinom(f, rdes)
+y_main <- "glycemic4"
+final_type <- "multinomial"   # proportional odds violated (Section 8)
+```
+
+## Objective (a): food secure vs. food insecure
+
+```{r obj-a}
+m1 <- fit_main(f("food_insec", y_main), des_cc, rep_cc)
+m2 <- fit_main(f(paste("food_insec +", covs2), y_main), des_cc, rep_cc)
+m3 <- fit_main(f(paste("food_insec +", covs3), y_main), des_cc, rep_cc)
+
+obj_a <- rbind(cbind(Model = "Model 1: unadjusted", term_or(m1, "food_insecFood insecure")),
+               cbind(Model = "Model 2: + confounders", term_or(m2, "food_insecFood insecure")),
+               cbind(Model = "Model 3: Model 2 + BMI", term_or(m3, "food_insecFood insecure")))
+kable(fmt_or(obj_a)[, c("Model", "Equation", "OR (95% CI)", "p")], row.names = FALSE,
+      caption = paste0("Table 2. Food insecurity and glycemic status (reference: ",
+                       ifelse(final_type == "multinomial", "normoglycemia", "lower category"),
+                       "), n = ", m1$n))
+write.csv(obj_a, file.path(out_dir, paste0(params$out_prefix, "table2_food_insecurity.csv")), row.names = FALSE)
+```
+
+```{r obj-a-full}
+all_terms <- unique(sub(".* \\| ", "", names(m2$coef)))
+all_terms <- all_terms[!grepl("Intercept|\\|", all_terms)]
+full2 <- do.call(rbind, lapply(all_terms, function(t) term_or(m2, t)))
+kable(fmt_or(full2), row.names = FALSE, caption = "Table S1. Model 2, all covariates")
+```
+
+```{r obj-a-text, echo = FALSE, results = "asis"}
+r <- subset(obj_a, Model == "Model 2: + confounders")
+s3 <- subset(obj_a, Model == "Model 3: Model 2 + BMI")
+or_txt <- function(d, i) sprintf("OR %.2f, 95%% CI %.2f-%.2f; p = %s", d$OR[i], d$LCL[i], d$UCL[i], fmt_p(d$p[i]))
+cat("**Interpretation.** ")
+if (final_type == "multinomial") {
+  for (i in seq_len(nrow(r))) {
+    cat(sprintf("After adjusting for confounders, the odds of %s versus normoglycemia among food-insecure adults were %.2f times the odds among food-secure adults (%s). ",
+                tolower(r$Equation[i]), r$OR[i], or_txt(r, i)))
+  }
+  cat(sprintf("Additionally adjusting for BMI, a predictor of glycemic status in the DAG, gave a diagnosed diabetes estimate of %.2f (95%% CI %.2f-%.2f).",
+              s3$OR[nrow(s3)], s3$LCL[nrow(s3)], s3$UCL[nrow(s3)]))
+} else {
+  cat(sprintf("After adjusting for confounders, food-insecure adults had %.2f times the odds of being in a higher glycemic category than food-secure adults (%s).",
+              r$OR[1], or_txt(r, 1)))
+}
+```
+
+## Objective (b): graded association across four food security levels
+
+```{r obj-b}
+m2b <- fit_main(f(paste("food_sec4 +", covs2), y_main), des_cc, rep_cc)
+m2t <- fit_main(f(paste("food_sec_score +", covs2), y_main), des_cc, rep_cc)
+obj_b <- rbind(term_or(m2b, "food_sec4Marginal"), term_or(m2b, "food_sec4Low"),
+               term_or(m2b, "food_sec4Very low"))
+obj_b$Term <- sub("food_sec4", "", obj_b$Term)
+obj_b$Equation <- factor(obj_b$Equation, levels = levels(nh$glycemic4)[-1])
+obj_b <- obj_b[order(obj_b$Equation), ]
+kable(fmt_or(obj_b), row.names = FALSE,
+      caption = "Table 3. Adjusted ORs by food security level (reference: full food security)")
+trend <- term_or(m2t, "food_sec_score")
+kable(fmt_or(trend)[, c("Equation", "OR (95% CI)", "p")], row.names = FALSE,
+      caption = "Test for trend: OR per one-level worsening in food security (p = p-trend)")
+write.csv(rbind(obj_b, trend), file.path(out_dir, paste0(params$out_prefix, "table3_food_security_levels.csv")), row.names = FALSE)
+```
+
+```{r fig-forest, fig.cap = "Figure 3. Adjusted odds ratios by food security level (Model 2)", fig.height = 4}
+fp <- obj_b
+fp$Term <- factor(fp$Term, levels = c("Marginal", "Low", "Very low"))
+fig4 <- ggplot(fp, aes(x = OR, y = Term)) +
+  geom_vline(xintercept = 1, linetype = "dashed", colour = "grey50") +
+  geom_errorbarh(aes(xmin = LCL, xmax = UCL), height = 0.2) +
+  geom_point(size = 2.5, colour = "#B2182B") +
+  facet_wrap(~Equation) +
+  scale_x_log10() +
+  labs(x = "Adjusted odds ratio vs. full food security (log scale)", y = NULL) +
+  theme_bw(base_size = 11)
+fig4
+ggsave(file.path(out_dir, paste0(params$out_prefix, "figure3_forest_food_security.png")), fig4,
+       width = 10, height = 4, dpi = 300, bg = "white")
+```
+
+```{r obj-b-text, echo = FALSE, results = "asis"}
+cat("**Interpretation.** ")
+for (i in seq_len(nrow(trend))) {
+  cat(sprintf("For %s, each one-level worsening in food security was associated with %.2f times the odds (95%% CI %.2f-%.2f; p-trend = %s). ",
+              tolower(trend$Equation[i]), trend$OR[i], trend$LCL[i], trend$UCL[i], fmt_p(trend$p[i])))
+}
+```
+
+# Testing assumptions
+
+## Linearity: Box-Tidwell test
+
+As done in class, an `x * log(x)` term is added to the model; a
+significant term (p < 0.05) means the logit is not linear in `x`. Here the
+term is added to the survey-weighted multinomial model itself, so each
+outcome equation gets its own test. Age is tested in Model 2 with
+continuous age; BMI in Model 3 with continuous BMI.
+
+```{r box-tidwell}
+bt_age <- fit_multinom(f("food_insec + age + age_xlog + sex + race + educ_r + pir_r + insured",
+                         "glycemic4"), rep_cc)
+bt_bmi <- fit_multinom(f(paste("food_insec +", covs2, "+ bmi + bmi_xlog"), "glycemic4"), rep_cc)
+
+bt_rows <- function(fit, var) {
+  d <- term_or(fit, paste0(var, "_xlog"))
+  data.frame(Variable = var, Equation = d$Equation,
+             `x*log(x) coefficient` = round(log(d$OR), 3),
+             p = fmt_p(d$p),
+             `Linearity` = ifelse(d$p < 0.05, "Violated", "Met"), check.names = FALSE)
+}
+bt <- rbind(bt_rows(bt_age, "age"), bt_rows(bt_bmi, "bmi"))
+kable(bt, row.names = FALSE,
+      caption = "Box-Tidwell terms in the multinomial model (reference: normoglycemia)")
+write.csv(bt, file.path(out_dir, paste0(params$out_prefix, "box_tidwell.csv")), row.names = FALSE)
+age_violated <- any(bt$Linearity[bt$Variable == "age"] == "Violated")
+bmi_violated <- any(bt$Linearity[bt$Variable == "bmi"] == "Violated")
+```
+
+**Interpretation.** The age x log(age) term was significant in at least one
+equation (`r ifelse(age_violated, "assumption violated", "assumption met")`),
+as was the BMI x log(BMI) term
+(`r ifelse(bmi_violated, "assumption violated", "assumption met")`). Age is
+therefore entered as 10-year groups and BMI as categories (<25, 25-29.9,
+>=30 kg/m2) in all models.
+
+## Multicollinearity: variance inflation factors
+
+```{r vif}
+vif_fit <- glm(as.formula(paste("I(glycemic4 != 'Normoglycemia') ~ food_insec +", covs3)),
+               data = filter(nh, cc), family = binomial)
+gv <- car::vif(vif_fit)
+write.csv(data.frame(Variable = rownames(gv), gv), file.path(out_dir, paste0(params$out_prefix, "vif.csv")), row.names = FALSE)
+kable(data.frame(Variable = rownames(gv), GVIF = round(gv[, 1], 2), Df = gv[, 2],
+                 `GVIF^(1/(2*Df))` = round(gv[, 3], 2), check.names = FALSE),
+      row.names = FALSE, caption = "Generalized VIF (GVIF^(1/(2*Df)) above about 2.2 would indicate a problem)")
+```
+
+**Interpretation.** All values of GVIF^(1/(2*Df)) were at or below
+`r sprintf("%.2f", max(gv[, 3]))`, so multicollinearity is not a concern.
+
+## Independence of irrelevant alternatives: Hausman-McFadden test
+
+The multinomial model assumes that the odds of one category versus the
+reference do not depend on which other categories are available (IIA). The
+Hausman-McFadden test refits the model with one outcome category removed and
+compares the remaining coefficients with those of the full model. A
+significant difference (p < 0.05) means IIA is violated. Each non-reference
+category is removed in turn (`nnet::multinom`, unweighted, Model 2).
+
+```{r iia}
+iia_dat <- filter(nh, cc)
+f_iia <- f(paste("food_insec +", covs2), "glycemic4")
+full_mn <- multinom(f_iia, data = iia_dat, Hess = TRUE, trace = FALSE, maxit = 1000)
+
+# Hausman-McFadden test for the food insecurity coefficients:
+hm_test <- function(drop) {
+  sub_dat <- iia_dat %>% filter(glycemic4 != drop) %>% mutate(glycemic4 = droplevels(glycemic4))
+  sub_mn  <- multinom(f_iia, data = sub_dat, Hess = TRUE, trace = FALSE, maxit = 1000)
+  keep <- rownames(coef(sub_mn))
+  nm   <- paste(keep, "food_insecFood insecure", sep = ":")
+  d    <- coef(sub_mn)[keep, "food_insecFood insecure"] - coef(full_mn)[keep, "food_insecFood insecure"]
+  Vd   <- vcov(sub_mn)[nm, nm] - vcov(full_mn)[nm, nm]
+  H    <- as.numeric(t(d) %*% solve(Vd) %*% d)
+  data.frame(`Category removed` = drop,
+             `Chi-square` = round(H, 2),
+             df = length(d),
+             p = fmt_p(ifelse(H < 0, 1, pchisq(H, length(d), lower.tail = FALSE))),
+             check.names = FALSE)
+}
+iia <- do.call(rbind, lapply(levels(iia_dat$glycemic4)[-1], hm_test))
+kable(iia, row.names = FALSE,
+      caption = "Hausman-McFadden test of IIA for the food insecurity coefficients (H0: IIA holds)")
+write.csv(iia, file.path(out_dir, paste0(params$out_prefix, "iia_hausman_mcfadden.csv")), row.names = FALSE)
+iia_fi_ok <- all(as.numeric(sub("<", "", iia$p)) >= 0.05)
+```
+
+**Interpretation.** Removing each outcome category in turn did not
+significantly change the food insecurity coefficients
+(p = `r paste(iia$p, collapse = ", ")`), so the IIA assumption is
+`r ifelse(iia_fi_ok, "not rejected", "questionable")` for the exposure of
+interest. Glycemic categories are distinct health states rather than
+substitutable choices, which is the situation in which IIA matters least.
+
+# Effect modification
+
+As demonostrated in class, to do this a product term is added then tested, and if needed
+report stratum-specific odds ratios using linear combinations of the
+coefficients (the same idea as the contrast vector with `glht()`). With
+survey data, the test is a design-based Wald F test rather than a
+likelihood ratio test (survey-weighted models have no true likelihood).
+
+These models use the **three-level outcome** (undiagnosed and diagnosed
+diabetes combined). Within strata of sex and SNAP, undiagnosed diabetes has
+single-digit cells, which makes four-level interaction models unstable:
+
+```{r em-cells}
+with(filter(nh, cc), ftable(table(glycemic4, food_insec, sex)))
+with(filter(nh, cc, pir < 1.3, !is.na(snap)), ftable(table(glycemic4, food_insec, snap)))
+```
+
+## Sex
+
+```{r em-sex}
+m_sex <- fit_main(f(paste("food_insec * sex +", covs2)), des_cc, rep_cc)
+em_sex <- rbind(
+  cbind(Stratum = "Men", term_or(m_sex, "food_insecFood insecure")),
+  cbind(Stratum = "Women", lincom_or(m_sex, c("food_insecFood insecure",
+                                             "food_insecFood insecure:sexFemale"),
+                                    "food_insecFood insecure")))
+kable(fmt_or(em_sex)[, c("Stratum", "Equation", "OR (95% CI)", "p")], row.names = FALSE,
+      caption = "Table 4. Food insecurity ORs by sex (Model 2 covariates)")
+# Interaction terms themselves: exp(coefficient) = ratio of ORs (women / men)
+int_sex <- term_or(m_sex, "food_insecFood insecure:sexFemale")
+int_sex_out <- fmt_or(int_sex)[, c("Equation", "OR (95% CI)", "p")]
+names(int_sex_out)[2] <- "Ratio of ORs, women vs. men (95% CI)"
+kable(int_sex_out, row.names = FALSE,
+      caption = "Interaction terms in the model: food insecurity x sex (one per outcome equation)")
+wf_sex <- wald_F(m_sex, "food_insecFood insecure:sexFemale")
+kable(wf_sex, row.names = FALSE, caption = "Joint Wald test of both interaction terms: food insecurity x sex")
+```
+
+Sanity check: models run separately in men and women
+should give similar odds ratios.
+
+```{r em-sex-check}
+covs2_nosex <- sub("\\+ sex ", "", covs2)
+san_sex <- rbind(
+  cbind(Stratum = "Men (stratified model)",
+        term_or(fit_main(f(paste("food_insec +", covs2_nosex)),
+                         subset(des_cc, sex == "Male"), subset(rep_cc, sex == "Male")),
+                "food_insecFood insecure")),
+  cbind(Stratum = "Women (stratified model)",
+        term_or(fit_main(f(paste("food_insec +", covs2_nosex)),
+                         subset(des_cc, sex == "Female"), subset(rep_cc, sex == "Female")),
+                "food_insecFood insecure")))
+kable(fmt_or(san_sex)[, c("Stratum", "Equation", "OR (95% CI)", "p")], row.names = FALSE)
+```
+
+## SNAP (income-to-poverty ratio < 1.30)
+
+SNAP is compared only among adults below the SNAP gross-income limit, so
+SNAP participants are not compared with people who are mostly ineligible.
+Income category is constant in this group, so continuous PIR is used.
+
+```{r em-snap}
+des_low <- subset(des_cc, pir < 1.3 & !is.na(snap))
+rep_low <- subset(rep_cc, pir < 1.3 & !is.na(snap))
+covs_low <- paste("age_cat10", "+ sex + race + educ_r + pir + insured")
+m_snap <- fit_main(f(paste("food_insec * snap +", covs_low)), des_low, rep_low)
+em_snap <- rbind(
+  cbind(Stratum = "No SNAP", term_or(m_snap, "food_insecFood insecure")),
+  cbind(Stratum = "SNAP", lincom_or(m_snap, c("food_insecFood insecure",
+                                             "food_insecFood insecure:snapSNAP"),
+                                   "food_insecFood insecure")))
+kable(fmt_or(em_snap)[, c("Stratum", "Equation", "OR (95% CI)", "p")], row.names = FALSE,
+      caption = paste0("Table 5. Food insecurity ORs by SNAP receipt, PIR < 1.30 (n = ", m_snap$n, ")"))
+int_snap <- term_or(m_snap, "food_insecFood insecure:snapSNAP")
+int_snap_out <- fmt_or(int_snap)[, c("Equation", "OR (95% CI)", "p")]
+names(int_snap_out)[2] <- "Ratio of ORs, SNAP vs. no SNAP (95% CI)"
+kable(int_snap_out, row.names = FALSE,
+      caption = "Interaction terms in the model: food insecurity x SNAP (one per outcome equation)")
+wf_snap <- wald_F(m_snap, "food_insecFood insecure:snapSNAP")
+kable(wf_snap, row.names = FALSE, caption = "Joint Wald test of both interaction terms: food insecurity x SNAP")
+write.csv(rbind(cbind(Modifier = "Sex", em_sex), cbind(Modifier = "SNAP", em_snap)),
+          file.path(out_dir, paste0(params$out_prefix, "table4_5_effect_modification.csv")), row.names = FALSE)
+```
+
+## Effect modification table 
+
+Unadjusted and adjusted odds ratios, overall and within each stratum, from
+models with the product term (three-level outcome, reference:
+normoglycemia).
+
+```{r em-table}
+em_strata <- function(mod_var, lvls, des, rdes, covs) {
+  int <- paste0("food_insecFood insecure:", mod_var, lvls[2])
+  get <- function(covset) {
+    rhs <- if (covset == "") paste0("food_insec * ", mod_var) else
+      paste0("food_insec * ", mod_var, " + ", covset)
+    m <- fit_main(f(rhs), des, rdes)
+    list(term_or(m, "food_insecFood insecure"),
+         lincom_or(m, c("food_insecFood insecure", int), "food_insecFood insecure"))
+  }
+  crude <- get(""); adj <- get(covs)
+  ov0 <- term_or(fit_main(f("food_insec"), des, rdes), "food_insecFood insecure")
+  ov1 <- term_or(fit_main(f(paste("food_insec +", covs)), des, rdes), "food_insecFood insecure")
+  ci <- function(d) sprintf("%.2f (%.2f-%.2f)", d$OR, d$LCL, d$UCL)
+  data.frame(Outcome = ov0$Equation,
+             `Overall, unadjusted` = ci(ov0), `Overall, adjusted` = ci(ov1),
+             a = ci(crude[[1]]), b = ci(adj[[1]]), c = ci(crude[[2]]), d = ci(adj[[2]]),
+             check.names = FALSE) |>
+    setNames(c("Outcome", "Overall, unadjusted", "Overall, adjusted",
+               paste0(lvls[1], ", unadjusted"), paste0(lvls[1], ", adjusted"),
+               paste0(lvls[2], ", unadjusted"), paste0(lvls[2], ", adjusted")))
+}
+em_tab_sex  <- em_strata("sex", c("Male", "Female"), des_cc, rep_cc, covs2)
+em_tab_snap <- em_strata("snap", c("No SNAP", "SNAP"), des_low, rep_low, covs_low)
+kable(em_tab_sex, row.names = FALSE,
+      caption = "Food insecure vs. food secure by sex, OR (95% CI). Adjusted for age group, race/ethnicity, education, income-to-poverty ratio, and insurance (and sex in the overall model).")
+kable(em_tab_snap, row.names = FALSE,
+      caption = "Food insecure vs. food secure by SNAP receipt (PIR < 1.30), OR (95% CI). Adjusted for age group, sex, race/ethnicity, education, continuous income-to-poverty ratio and insurance.")
+write.csv(em_tab_sex, file.path(out_dir, paste0(params$out_prefix, "table4_em_sex.csv")), row.names = FALSE)
+write.csv(em_tab_snap, file.path(out_dir, paste0(params$out_prefix, "table5_em_snap.csv")), row.names = FALSE)
+write.csv(rbind(cbind(Modifier = "Sex", wf_sex), cbind(Modifier = "SNAP", wf_snap)),
+          file.path(out_dir, paste0(params$out_prefix, "em_wald_tests.csv")), row.names = FALSE)
+```
+
+**Interpretation.** Each interaction term is the ratio of two odds ratios:
+the food insecurity OR in women (or SNAP households) divided by the OR in
+men (or non-SNAP households). A ratio of 1 means no effect modification.
+For sex, the interaction term was
+`r sprintf("%.2f (p = %s)", int_sex$OR[1], fmt_p(int_sex$p[1]))` for
+prediabetes and `r sprintf("%.2f (p = %s)", int_sex$OR[2], fmt_p(int_sex$p[2]))`
+for diabetes; for SNAP it was
+`r sprintf("%.2f (p = %s)", int_snap$OR[1], fmt_p(int_snap$p[1]))` and
+`r sprintf("%.2f (p = %s)", int_snap$OR[2], fmt_p(int_snap$p[2]))`.
+Tested together, the food insecurity x sex interaction was
+`r ifelse(wf_sex$p < 0.05, "statistically significant", "not statistically significant")`
+(F = `r wf_sex$F`, p = `r wf_sex$p`), and the food insecurity x SNAP
+interaction was
+`r ifelse(wf_snap$p < 0.05, "statistically significant", "not statistically significant")`
+(F = `r wf_snap$F`, p = `r wf_snap$p`). With only `r ddf` design degrees of
+freedom and `r m_snap$n` adults in the SNAP subgroup, these tests have
+limited power; the stratum-specific odds ratios are shown so the direction
+can be judged.
+
+# Session information
+
+```{r session}
+sessionInfo()
+```

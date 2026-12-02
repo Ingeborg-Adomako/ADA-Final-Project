@@ -1,0 +1,10 @@
+"Model","Equation","Term","OR","LCL","UCL","p"
+"Model 1: unadjusted","Prediabetes","food_insecFood insecure",1.25575811886794,0.874739289763991,1.80274108132059,0.199391669845796
+"Model 1: unadjusted","Undiagnosed diabetes","food_insecFood insecure",1.35294385930077,0.833794568163894,2.19533342661435,0.203048045884538
+"Model 1: unadjusted","Diagnosed diabetes","food_insecFood insecure",2.14861750056171,1.29744035605963,3.55820376802578,0.00558864340256445
+"Model 2: + confounders","Prediabetes","food_insecFood insecure",0.926686271795455,0.649579089106087,1.32200598931828,0.654375249740753
+"Model 2: + confounders","Undiagnosed diabetes","food_insecFood insecure",0.8810264533361,0.448526116079967,1.73057394798299,0.694861820776329
+"Model 2: + confounders","Diagnosed diabetes","food_insecFood insecure",1.59089002727409,0.964322993332015,2.62456780184723,0.0667495348197423
+"Model 3: Model 2 + BMI","Prediabetes","food_insecFood insecure",0.911741090305695,0.616585245800396,1.34818635608566,0.62193396525542
+"Model 3: Model 2 + BMI","Undiagnosed diabetes","food_insecFood insecure",0.892358868011858,0.451745062878101,1.76272950111749,0.726370051348044
+"Model 3: Model 2 + BMI","Diagnosed diabetes","food_insecFood insecure",1.58122000423667,0.940558167633299,2.65826908726925,0.079671831779448

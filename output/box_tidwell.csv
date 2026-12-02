@@ -1,0 +1,7 @@
+"Variable","Equation","x*log(x) coefficient","p","Linearity"
+"age","Prediabetes",-0.086,"0.036","Violated"
+"age","Undiagnosed diabetes",-0.209,"0.008","Violated"
+"age","Diagnosed diabetes",-0.123,"0.060","Met"
+"bmi","Prediabetes",-0.034,"0.485","Met"
+"bmi","Undiagnosed diabetes",-0.369,"0.120","Met"
+"bmi","Diagnosed diabetes",-0.183,"0.009","Violated"

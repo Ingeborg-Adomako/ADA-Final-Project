@@ -1,0 +1,8 @@
+"Step","n","Excluded"
+"NHANES Aug 2021-Aug 2023 participants",11933,NA
+"Aged 20-64",5223,6710
+"Not pregnant at exam",5182,41
+"Has HbA1c result",3822,1360
+"Valid diabetes diagnosis answer",3822,0
+"Valid food security category",3548,274
+"Complete covariates (regression sample)",3301,247
