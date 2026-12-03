@@ -3037,8 +3037,8 @@ figure1 &lt;- DiagrammeR::grViz(paste0(&quot;digraph flowchart {
   [6]: &#39;Excluding &quot;, fmtn(ex[6]), &quot; missing covariates\\nRegression sample n = &quot;, fmtn(n[7]), &quot;&#39;
 &quot;))
 figure1</code></pre>
-<div class="grViz html-widget html-fill-item" id="htmlwidget-44d958c90a2a269a5158" style="width:768px;height:432px;"></div>
-<script type="application/json" data-for="htmlwidget-44d958c90a2a269a5158">{"x":{"diagram":"digraph flowchart {\n  node [fontname = Helvetica, shape = rectangle, fontsize = 14]\n  node1 [label = \"NHANES August 2021-August 2023 participants\nn = 11,933\"]; node2 [label = \"Excluding 6,710 aged <20 or >64 years\nn = 5,223\"]; node3 [label = \"Excluding 41 pregnant at exam\nn = 5,182\"]\n  node4 [label = \"Excluding 1,360 without HbA1c or diabetes answer\nn = 3,822\"]; node5 [label = \"Excluding 274 missing food security data\nAnalytic sample n = 3,548\"]; node6 [label = \"Excluding 247 missing covariates\nRegression sample n = 3,301\"]\n  node1 -> node2 -> node3 -> node4 -> node5 -> node6\n}","config":{"engine":"dot","options":null}},"evals":[],"jsHooks":[]}</script>
+<div class="grViz html-widget html-fill-item" id="htmlwidget-e7fc6d84b2b417d21f66" style="width:768px;height:432px;"></div>
+<script type="application/json" data-for="htmlwidget-e7fc6d84b2b417d21f66">{"x":{"diagram":"digraph flowchart {\n  node [fontname = Helvetica, shape = rectangle, fontsize = 14]\n  node1 [label = \"NHANES August 2021-August 2023 participants\nn = 11,933\"]; node2 [label = \"Excluding 6,710 aged <20 or >64 years\nn = 5,223\"]; node3 [label = \"Excluding 41 pregnant at exam\nn = 5,182\"]\n  node4 [label = \"Excluding 1,360 without HbA1c or diabetes answer\nn = 3,822\"]; node5 [label = \"Excluding 274 missing food security data\nAnalytic sample n = 3,548\"]; node6 [label = \"Excluding 247 missing covariates\nRegression sample n = 3,301\"]\n  node1 -> node2 -> node3 -> node4 -> node5 -> node6\n}","config":{"engine":"dot","options":null}},"evals":[],"jsHooks":[]}</script>
 <pre class="r"><code>figure1 %&gt;%
   DiagrammeRsvg::export_svg() %&gt;%
   charToRaw() %&gt;%
@@ -4476,6 +4476,72 @@ significant in at least one equation (assumption violated), as was the
 BMI x log(BMI) term (assumption violated). Age is therefore entered as
 10-year groups and BMI as categories (&lt;25, 25-29.9, &gt;=30 kg/m2) in
 all models.</p>
+<div id="food-security-score-test-for-trend" class="section level3" number="10.1.1">
+<h3><span class="header-section-number">10.1.1</span> Food security
+score (test for trend)</h3>
+<p>The test for trend enters the four food security levels as one
+numeric score. To check that the logit is linear in this score, the
+Box-Tidwell term is added to Model 2. The score is shifted from 0-3 to
+1-4 because log(0) is undefined; the shift does not change the
+slope.</p>
+<pre class="r"><code>rep_bt &lt;- update(rep_cc,
+                 score1     = food_sec_score + 1,
+                 score_xlog = (food_sec_score + 1) * log(food_sec_score + 1))
+bt_fs &lt;- fit_multinom(f(paste(&quot;score1 + score_xlog +&quot;, covs2), y_main), rep_bt)
+
+bt_score &lt;- bt_rows(bt_fs, &quot;score&quot;)
+kable(bt_score, row.names = FALSE,
+      caption = &quot;Box-Tidwell test for the food security score (1-4) in Model 2&quot;)</code></pre>
+<table>
+<caption>Box-Tidwell test for the food security score (1-4) in Model
+2</caption>
+<colgroup>
+<col width="13%" />
+<col width="31%" />
+<col width="31%" />
+<col width="8%" />
+<col width="14%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th align="left">Variable</th>
+<th align="left">Equation</th>
+<th align="right">x*log(x) coefficient</th>
+<th align="left">p</th>
+<th align="left">Linearity</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td align="left">score</td>
+<td align="left">Prediabetes</td>
+<td align="right">-0.547</td>
+<td align="left">0.147</td>
+<td align="left">Met</td>
+</tr>
+<tr class="even">
+<td align="left">score</td>
+<td align="left">Undiagnosed diabetes</td>
+<td align="right">-0.441</td>
+<td align="left">0.601</td>
+<td align="left">Met</td>
+</tr>
+<tr class="odd">
+<td align="left">score</td>
+<td align="left">Diagnosed diabetes</td>
+<td align="right">-0.386</td>
+<td align="left">0.343</td>
+<td align="left">Met</td>
+</tr>
+</tbody>
+</table>
+<pre class="r"><code>write.csv(bt_score, file.path(out_dir, paste0(params$out_prefix, &quot;box_tidwell_score.csv&quot;)),
+          row.names = FALSE)</code></pre>
+<p><strong>Interpretation.</strong> The score x log(score) term was not
+significant in any outcome equation (p = 0.15, 0.60 and 0.34), so
+linearity of the logit in the food security score was not rejected. The
+score was kept as a single linear term in the test for trend.</p>
+</div>
 </div>
 <div id="multicollinearity-variance-inflation-factors" class="section level2" number="10.2">
 <h2><span class="header-section-number">10.2</span> Multicollinearity:

@@ -23,7 +23,6 @@ All estimates account for the NHANES complex survey design (strata, PSUs and phl
 | `code/02_analysis.Rmd` | Full analysis: exclusions, Table 1, ordinal and multinomial models, assumption checks and effect modification |
 | `code/02_analysis.html` | Knitted report of the analysis, with code and output |
 | `data/nhanes_merged.csv` | Merged analytic dataset created by the merge script |
-| `output/` | Tables, figures and test results from the most recent knit of `02_analysis.Rmd` |
 | `ada_final_project.Rproj` | RStudio project file |
 | `README.md` | This file |
 
@@ -80,7 +79,7 @@ Sections run in this order:
 9. **Effect modification** by sex and by SNAP, using product terms in the model with design-based Wald tests and stratum-specific odds ratios. Glycemic status is collapsed to 3 levels here because of sparse cells.
 10. **Session information.**
 
-When knitted, the Rmd writes its outputs to an `output/` folder inside `data_dir`. The `output/` folder in this repository holds the results from the most recent knit:
+Outputs are written to an `output/` folder inside `data_dir`:
 
 | Output | Content |
 |---|---|
@@ -90,7 +89,7 @@ When knitted, the Rmd writes its outputs to an `output/` folder inside `data_dir
 | `ordinal_models.csv`, `brant_test.csv` | Ordinal model and Brant test |
 | `table2_food_insecurity.csv` | Objective (a) multinomial results |
 | `table3_food_security_levels.csv`, `figure3_forest_food_security.png` | Objective (b) results and forest plot |
-| `box_tidwell.csv`, `vif.csv`, `iia_hausman_mcfadden.csv` | Assumption checks |
+| `box_tidwell.csv`, `box_tidwell_score.csv`, `vif.csv`, `iia_hausman_mcfadden.csv` | Assumption checks |
 | `table4_em_sex.csv`, `table5_em_snap.csv`, `table4_5_effect_modification.csv`, `em_wald_tests.csv` | Effect modification |
 
 ## How to Run

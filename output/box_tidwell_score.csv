@@ -1,0 +1,4 @@
+"Variable","Equation","x*log(x) coefficient","p","Linearity"
+"score","Prediabetes",-0.547,"0.147","Met"
+"score","Undiagnosed diabetes",-0.441,"0.601","Met"
+"score","Diagnosed diabetes",-0.386,"0.343","Met"

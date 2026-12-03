@@ -649,6 +649,32 @@ as was the BMI x log(BMI) term
 therefore entered as 10-year groups and BMI as categories (<25, 25-29.9,
 >=30 kg/m2) in all models.
 
+### Food security score (test for trend)
+
+The test for trend enters the four food security levels as one numeric
+score. To check that the logit is linear in this score, the Box-Tidwell
+term is added to Model 2. The score is shifted from 0-3 to 1-4 because
+log(0) is undefined; the shift does not change the slope.
+
+```{r box-tidwell-score}
+rep_bt <- update(rep_cc,
+                 score1     = food_sec_score + 1,
+                 score_xlog = (food_sec_score + 1) * log(food_sec_score + 1))
+bt_fs <- fit_multinom(f(paste("score1 + score_xlog +", covs2), y_main), rep_bt)
+
+bt_score <- bt_rows(bt_fs, "score")
+kable(bt_score, row.names = FALSE,
+      caption = "Box-Tidwell test for the food security score (1-4) in Model 2")
+write.csv(bt_score, file.path(out_dir, paste0(params$out_prefix, "box_tidwell_score.csv")),
+          row.names = FALSE)
+```
+
+**Interpretation.** The score x log(score) term was not significant in any
+outcome equation (p = 0.15, 0.60 and 0.34), so linearity of the logit in the
+food security score was not rejected. The score was kept as a single linear
+term in the test for trend.
+
+
 ## Multicollinearity: variance inflation factors
 
 ```{r vif}
@@ -855,3 +881,7 @@ can be judged.
 ```{r session}
 sessionInfo()
 ```
+
+
+
+
